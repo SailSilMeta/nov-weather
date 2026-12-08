@@ -475,27 +475,53 @@
         list.push(feature);
         countiesByCity.set(city, list);
       });
+      // 只有真正的省级发布才给全省着色；"广东省清远市佛冈县" 这类拼接地名不能算全省
+      const provinceFull = String((map.info && map.info.full) || '广东省');
+      const isProvinceWide = (place) => {
+        const bare = place.replace(/·|\s/g, '');
+        return bare === provinceFull || bare === `${provinceFull}全省` || bare === '全省';
+      };
+      // 地名没有"·"分隔时按后缀匹配区县，例如 "广东省梅州市梅县区"
+      const matchCounty = (place) => {
+        const tail = place.split('·').map((part) => part.trim()).filter(Boolean).pop() || place;
+        if (countyByName.has(tail)) return countyByName.get(tail);
+        let best = null;
+        for (const feature of GD_WARNING_AREAS) {
+          const name = feature.properties.name;
+          if (place.endsWith(name) && (!best || name.length > best.properties.name.length)) best = feature;
+        }
+        return best;
+      };
+      const matchCity = (place) => {
+        const head = place.split('·').map((part) => part.trim()).filter(Boolean)[0] || place;
+        if (countiesByCity.has(head)) return head;
+        let best = '';
+        for (const city of countiesByCity.keys()) {
+          if (place.includes(city) || place.includes(city.replace(/市$/, ''))) {
+            if (!best || city.length > best.length) best = city;
+          }
+        }
+        return best;
+      };
       for (const alert of alerts) {
         const place = String(alert.place || '').trim();
-        const parts = place.split('·').map((part) => part.trim()).filter(Boolean);
-        const last = parts[parts.length - 1] || place;
-        const hit = countyByName.get(last);
+        const hit = matchCounty(place);
         if (hit) {
           push(hit.properties.name, alert);
           if (alert.source !== 'zhuhai') {
-            GD_WARNING_AREAS.filter((feature) => feature.properties.parentCounty === last)
+            GD_WARNING_AREAS.filter((feature) => feature.properties.parentCounty === hit.properties.name)
               .forEach((feature) => push(feature.properties.name, alert));
           }
           continue;
         }
         if (alert.scopeOnly) continue;
-        const cityName = parts[0];
-        const list = countiesByCity.get(cityName);
+        const cityName = matchCity(place);
+        const list = cityName ? countiesByCity.get(cityName) : null;
         if (list) {
           list.forEach((feature) => push(feature.properties.name, alert));
           continue;
         }
-        if (/广东省/.test(place)) GD_WARNING_AREAS.forEach((feature) => push(feature.properties.name, alert));
+        if (isProvinceWide(place)) GD_WARNING_AREAS.forEach((feature) => push(feature.properties.name, alert));
       }
       return { byName, countyMode: true };
     }
@@ -683,7 +709,8 @@
     const incomplete = snap.snapshotNote || (snap.gdFireNote && ['all', '广东省'].includes(state.province));
     const empty = $('#warningClassicMapEmpty');
     empty.textContent = incomplete ? '部分预警数据暂不可用' : '当前筛选条件下暂无预警城市';
-    empty.hidden = built.data.some((item) => item.value > 0) || built.points.some((point) => point.count > 0);
+    empty.hidden = (built.countyMode && Boolean(incomplete))
+      || built.data.some((item) => item.value > 0) || built.points.some((point) => point.count > 0);
     const mapEl = $('#warningClassicMap');
     if (mapEl) mapEl.classList.toggle('is-county', built.countyMode);
     chart.setOption(built.option, true);
