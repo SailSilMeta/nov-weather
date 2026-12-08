@@ -4,14 +4,16 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  // 南岭山口关键站：四站全部达标 = 冷空气主体越过南岭
+  // 南岭山口关键站：任意两站达标（且两站间隔不超过 gateSpanHours）= 冷空气主体越过南岭
   const GATE_STATIONS = { 440200: '韶关', 441800: '清远', 441600: '河源', 441400: '梅州' };
 
-  const RULE_VERSION = 2;
+  const RULE_VERSION = 3;
   const CFG = {
     windHours: 3,        // 连续 3 小时稳定偏北风
     tempHours: 4,        // 连续 4 小时气温不回升
     gateRules: [{ drop: 6, level: 2 }, { drop: 3, level: 3 }],
+    openGates: 2,        // 至少两站关口达标即开启冷空气过程
+    gateSpanHours: 36,   // 开启过程的两站达标时间跨度上限，避免把不同过程的达标拼在一起
     cityDrop: 3,         // 单站累计降温门槛 ℃
     minWindSpeed: 1.6,   // 2 级风下限 m/s
     maxSpread: 45,       // 风向稳定区间 ±45°
@@ -161,13 +163,21 @@
     return max;
   }
 
+  // 开启时刻：升序达标时间里，最早一对间隔不超过 gateSpanHours 的关口中，后一站的达标时间
+  function openMoment(times) {
+    for (let i = 1; i < times.length; i++) {
+      if ((toMs(times[i]) - toMs(times[i - 1])) / HOUR_MS <= CFG.gateSpanHours) return times[i];
+    }
+    return '';
+  }
+
   // seriesByAdcode: { adcode: [{t,temp,dir,spd,rain}] } 升序
   function buildState(seriesByAdcode, prev) {
     if (prev.ruleVersion !== RULE_VERSION) prev = {};
     const latestKey = latest(Object.values(seriesByAdcode));
     let closedAt = prev.closedAt || '';
 
-    // 1) 南岭四站达标时刻
+    // 1) 南岭各关口首次达标时刻
     const gates = {};
     for (const [ad, name] of Object.entries(GATE_STATIONS)) {
       const series = seriesByAdcode[ad] || [];
@@ -179,7 +189,8 @@
     }
     const gateList = Object.entries(GATE_STATIONS).map(([ad]) => gates[ad]).filter(Boolean);
     const gateTimes = gateList.map((g) => g.at).sort();
-    const gateSpanOk = gateTimes.length ? (toMs(gateTimes[gateTimes.length - 1]) - toMs(gateTimes[0])) / HOUR_MS <= CFG.keepHours : false;
+    // 开启时刻 = 最早凑够两站、且两站间隔不超过 gateSpanHours 的那一对里的后一站达标时间
+    const pairOpenAt = openMoment(gateTimes);
 
     const openedAt = prev.event && prev.event.status === 'active' ? prev.event.openedAt : '';
     const windowStart = prev.event && prev.event.status === 'active' ? prev.event.windowStart : '';
@@ -222,10 +233,9 @@
       }
     }
 
-    if (status !== 'active' && gateList.length === 4 && gateSpanOk) {
+    if (status !== 'active' && gateList.length >= CFG.openGates && pairOpenAt) {
       const fresh = gateList.every((g) => !closedAt || g.at > closedAt);
       if (fresh) {
-        const openAt = gateTimes[gateTimes.length - 1];
         // 过程起点 = 最早达标关口转北风的时刻，允许开过程前的同过程达标一并转蓝
         const startAt = gateList.map((g) => g.sAt || g.at).sort()[0];
         const blues = {};
@@ -234,13 +244,13 @@
           if (hit) blues[ad] = hit;
         }
         const times = Object.values(blues).map((b) => b.at).sort();
-        const lastArrivalAt = times.length ? times[times.length - 1] : openAt;
+        const lastArrivalAt = times.length ? times[times.length - 1] : pairOpenAt;
         const closesAt = addHours(lastArrivalAt, CFG.closeHours);
         if (latestKey < closesAt) {
           status = 'active';
           event = {
             status: 'active',
-            openedAt: openAt,
+            openedAt: pairOpenAt,
             windowStart: startAt,
             lastArrivalAt,
             closesAt,
@@ -307,6 +317,7 @@
     CFG,
     RULE_VERSION,
     GATE_STATIONS,
+    openMoment,
     buildState,
     gateReading,
     findGateQualify,

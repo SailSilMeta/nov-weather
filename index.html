@@ -116,7 +116,7 @@
           <button id="coldProcessTab" type="button" role="tab" data-view="process" aria-selected="true" aria-controls="coldMapPanel" class="is-on">过程追踪</button>
           <button id="coldWindTab" type="button" role="tab" data-view="wind" aria-selected="false" aria-controls="coldMapPanel" tabindex="-1">北风风力</button>
         </div>
-        <p class="feed-meta" id="coldMeta">南岭四站 0/4 达标 · 等待冷空气主体南下</p>
+        <p class="feed-meta" id="coldMeta">南岭关口 0/4 达标 · 满 2 站开启过程</p>
         <div class="cold-strip" id="coldStrip" aria-label="冷空气知识提示">
           <span class="cold-strip-tag" id="coldStripTag">冷知识</span>
           <div class="cold-strip-view" id="coldStripView"></div>
@@ -804,6 +804,21 @@
         </div>
       </div>
       <p class="ct-hint">改动从当前帧起生效，向后沿用；用于复现转蓝边界与历史窗口是否够用。</p>
+    </div>
+
+    <div class="ct-sec">
+      <div class="ct-sec-head">
+        <h5>手动判定</h5>
+        <button class="ct-link" id="coldLabMarkReset" type="button">清空判定</button>
+      </div>
+      <div class="ct-cityrow">
+        <select class="ct-select" id="coldLabMarkCity" aria-label="选择要判定的城市"></select>
+      </div>
+      <div class="ct-markrow">
+        <button class="ct-ghost" id="coldLabMarkArrived" type="button">标记达标</button>
+        <button class="ct-ghost" id="coldLabMarkPending" type="button">取消达标</button>
+      </div>
+      <p class="ct-hint">不调整气象要素，直接把该市置为已抵达或待抵达；关口站同步达标/撤销，满两站即按引擎规则开启过程。</p>
     </div>
 
     <div class="ct-verdict">
