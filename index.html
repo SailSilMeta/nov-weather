@@ -6,6 +6,8 @@
 <meta name="theme-color" content="#eef6fa" />
 <title>风雨溯元・Nov Weather</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23ffffff'/%3E%3Ccircle cx='16' cy='14' r='6' fill='%23f7b955'/%3E%3Cpath d='M9 24h14a4.5 4.5 0 0 0 .6-8.96A6.5 6.5 0 0 0 10.4 15.3 4 4 0 0 0 9 24Z' fill='%23cfe0ea'/%3E%3C/svg%3E" />
+<link rel="preconnect" href="https://nov-weather1-gonggao-d2a0f393f4b.service.tcloudbase.com" crossorigin />
+<link rel="dns-prefetch" href="https://nov-weather1-gonggao-d2a0f393f4b.service.tcloudbase.com" />
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
 <link rel="stylesheet" href="styles.css" />
 </head>
@@ -849,11 +851,37 @@
   </div>
 </div>
 
+<script>
+  // 广东县级预警地图数据较大（原始约 1.2MB / 压缩约 340KB），只在打开传统预警版时按需加载
+  window.QXKSH_LOAD_CLASSIC_WARNINGS = function loadClassicWarnings() {
+    if (window.WarningClassicPage) return Promise.resolve(window.WarningClassicPage);
+    if (window.__classicWarningTask) return window.__classicWarningTask;
+    var load = function (src) {
+      return new Promise(function (resolve, reject) {
+        var s = document.createElement('script');
+        s.src = src;
+        s.async = false;
+        s.onload = function () { resolve(); };
+        s.onerror = function () { reject(new Error(src)); };
+        document.head.appendChild(s);
+      });
+    };
+    window.__classicWarningTask = load('data/gd-counties.js')
+      .then(function () { return load('warnings-classic.js'); })
+      .then(function () { return window.WarningClassicPage || null; })
+      .catch(function (err) {
+        window.__classicWarningTask = null;
+        if (window.console) console.warn('[classic-warnings] load failed', err);
+        return null;
+      });
+    return window.__classicWarningTask;
+  };
+</script>
+
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="vendor/echarts.min.js"></script>
 <script src="data/mapdata.js"></script>
 <script src="data/hkmo-geo.js"></script>
-<script src="data/gd-counties.js"></script>
 <script src="assets/wx-signals/manifest.js"></script>
 <script src="assets/hk-signals/manifest.js"></script>
 <script src="data/snapshot.js"></script>
@@ -861,7 +889,6 @@
 <script src="api-config.js"></script>
 <script src="radar-data.js"></script>
 <script src="warnings.js"></script>
-<script src="warnings-classic.js"></script>
 <script src="typhoons.js"></script>
 <script src="typhoon-pro.js"></script>
 <script src="home-feed.js"></script>

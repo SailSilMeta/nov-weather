@@ -1802,7 +1802,15 @@
       centerPageEl.setAttribute('aria-hidden', 'true');
       document.body.classList.add('warning-classic-open');
       document.title = '气象预警 · 风雨溯元';
-      if (window.WarningClassicPage) window.WarningClassicPage.open();
+      if (window.WarningClassicPage) {
+        window.WarningClassicPage.open();
+      } else if (typeof window.QXKSH_LOAD_CLASSIC_WARNINGS === 'function') {
+        const pendingRoute = '#/warning-classic';
+        window.QXKSH_LOAD_CLASSIC_WARNINGS().then((page) => {
+          if (!location.hash.startsWith(pendingRoute)) return;
+          if (page) page.open();
+        });
+      }
       return;
     }
     if (window.WarningClassicPage) window.WarningClassicPage.close();
