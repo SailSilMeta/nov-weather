@@ -385,6 +385,7 @@ button { font: inherit; color: inherit; }
 }
 .cold-city-tag.is-dry { background: #fff1df; color: #b9781f; }
 .cold-city-tag.is-wet { background: #e6f2fd; color: #2f6da8; }
+.cold-city-tag.is-arrived { background: #e8f2fd; color: #2263a8; }
 .cold-city-tag.is-none { background: #f1f4f6; color: #9aaab4; }
 .cold-city-facts {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -4549,6 +4550,9 @@ body.typhoon-pro-open { overflow: hidden; }
   cursor: pointer;
 }
 .ct-ghost:hover { border-color: rgba(42, 109, 179, .38); color: #2a6db3; }
+.ct-markrow { display: flex; gap: 7px; margin-top: 7px; }
+.ct-markrow .ct-ghost { flex: 1; }
+.ct-ghost.is-on { border-color: #2a6db3; background: #eef6fe; color: #2263a8; }
 .ct-field { display: block; margin-top: 9px; }
 .ct-field-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .ct-field-top em { font-style: normal; font-size: 10.5px; color: #7b8f9b; }

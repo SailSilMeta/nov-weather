@@ -5,6 +5,11 @@
   const LOCAL = host === 'localhost' || host === '127.0.0.1' || host === '::1'
     || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
   const params = new URLSearchParams(location.search);
+  // 预览“两站关口达标即开启过程”的效果：本地/内网地址后加 ?gatePreview=1（单站）或 ?gatePreview=2（两站开启）
+  if (LOCAL && params.get('gatePreview')) {
+    previewGates(Number(params.get('gatePreview')));
+    return;
+  }
   // 默认隐藏，需要调试时在本地/内网地址后加 ?coldTest=1（或 ?coldLab=1）临时调出
   const labOn = params.get('coldTest') === '1' || params.get('coldLab') === '1';
   if (!LOCAL || !labOn || window.COLD_AIR_LAB) return;
@@ -24,6 +29,46 @@
     });
   }
 
+  // 仅供本机预览：按 ?gatePreview=1|2 注入「单站达标 / 两站达标开启过程」的快照
+  function previewGates(count) {
+    const view = window.COLD_AIR_VIEW;
+    const base = window.COLD_AIR;
+    if (!view || !base || !base.cities) return;
+    const at = '2026-12-08T16:00';
+    const gate = {
+      '440200': { name: '韶关', passed: true, at, drop: 6.8, t: 12.4 },
+      '441800': { name: '清远', passed: count !== 1, ...(count !== 1 ? { at: '2026-12-08T17:00', drop: 5.2, t: 13.6 } : {}) },
+      '441600': { name: '河源', passed: false },
+      '441400': { name: '梅州', passed: false },
+    };
+    const cities = {};
+    for (const [ad, city] of Object.entries(base.cities)) cities[ad] = { ...city, status: 'pending' };
+
+    if (count !== 1) {
+      // 过程已开启：两站所在地已抵达，广州随后降温转蓝，其余城市仍待抵达
+      cities['440200'] = { ...cities['440200'], status: 'arrived', at, drop: 6.8, rain: 0, kind: '干冷南下', t: 12.4 };
+      cities['441800'] = { ...cities['441800'], status: 'arrived', at: '2026-12-08T17:00', drop: 5.2, rain: 0, kind: '干冷南下', t: 13.6 };
+      cities['440100'] = { ...cities['440100'], status: 'arrived', at: '2026-12-08T18:00', drop: 4.2, rain: 1.2, kind: '锋面型南下', t: 15.8 };
+    }
+
+    const total = Object.keys(cities).length;
+    const arrived = Object.values(cities).filter((c) => c.status === 'arrived').length;
+    const gatePassed = Object.values(gate).filter((g) => g.passed).length;
+    view.setState({
+      ...base,
+      updatedAt: '2026-12-08T18:00',
+      event: count !== 1
+        ? {
+            status: 'active', openedAt: '2026-12-08T17:00', windowStart: at,
+            lastArrivalAt: '2026-12-08T18:00', closesAt: '2026-12-09T18:00', gate, blues: {},
+          }
+        : { status: 'watching', openedAt: '', windowStart: '', lastArrivalAt: '', closesAt: '', gate, blues: {} },
+      gate,
+      stats: { arrived, pending: total - arrived, gatePassed },
+      cities,
+    });
+  }
+
   async function boot() {
     try {
       if (!window.COLD_AIR_ENGINE) await loadScript('cold-air-engine.js');
@@ -39,7 +84,7 @@
     const engine = window.COLD_AIR_ENGINE;
     const demo = window.COLD_AIR_DEMO;
     const view = window.COLD_AIR_VIEW;
-    const { CFG, GATE_STATIONS, buildState, gateReading, runStart, round1, windText, windLevel } = engine;
+    const { CFG, GATE_STATIONS, buildState, gateReading, runStart, round1, windText, windLevel, addHours } = engine;
     if (!demo || !demo.series || !demo.hours) return null;
 
     const clone = (obj) => JSON.parse(JSON.stringify(obj));
@@ -52,6 +97,8 @@
     let mode = 'demo';
     let timer = null;
     let panelScroll = 0;
+    // 手动判定：ad -> 'arrived' | 'pending'，只覆盖展示状态，不回灌引擎序列
+    const forced = new Map();
 
     const features = ((window.MAP_DATA && window.MAP_DATA.cities && window.MAP_DATA.cities.features) || [])
       .filter((f) => String(f.properties.provinceAdcode) === '440000');
@@ -94,9 +141,72 @@
     }
 
     function currentState() {
-      if (mode === 'live') return window.COLD_AIR || null;
+      if (mode === 'live') return forcedState(window.COLD_AIR || null);
       buildThrough(frame);
-      return states[frame] || null;
+      return forcedState(states[frame] || null);
+    }
+
+    // 把手动判定套在引擎输出上：城市色块、关口三角、城市计数同步，满两站即合成开启过程
+    function forcedState(st) {
+      if (!st || !forced.size) return st;
+      const stamp = mode === 'live' ? ((window.COLD_AIR || {}).updatedAt || '') : (timeAt(frame) || '');
+      const gate = { ...(st.gate || (st.event && st.event.gate) || {}) };
+      const cities = { ...(st.cities || {}) };
+      for (const [ad, want] of forced) {
+        const base = cities[ad] || {};
+        const name = (cityMeta.get(ad) || {}).short || ad;
+        if (GATE_STATIONS[ad]) {
+          gate[ad] = want === 'arrived'
+            ? {
+                name,
+                passed: true,
+                at: (gate[ad] && gate[ad].passed && gate[ad].at) || stamp,
+                drop: base.drop != null ? base.drop : 5,
+                t: base.t == null ? null : base.t,
+              }
+            : { name, passed: false };
+        }
+        cities[ad] = want === 'arrived'
+          ? {
+              ...base,
+              status: 'arrived',
+              at: (base.status === 'arrived' && base.at) || stamp,
+              drop: base.drop != null ? base.drop : 3,
+              rain: base.rain || 0,
+              kind: base.kind || '手动判定',
+            }
+          : { ...base, status: 'pending' };
+      }
+
+      const arrived = Object.values(cities).filter((c) => c && c.status === 'arrived').length;
+      const gatePassed = Object.values(gate).filter((g) => g && g.passed).length;
+      const need = CFG.openGates || 2;
+
+      let event = { ...(st.event || { status: 'watching' }) };
+      if (gatePassed < need && event.status === 'active') {
+        event = { ...event, status: 'watching', openedAt: '', windowStart: '', lastArrivalAt: '', closesAt: '' };
+      } else if (gatePassed >= need && event.status !== 'active') {
+        const gateTimes = Object.values(gate).filter((g) => g && g.passed && g.at).map((g) => g.at).sort();
+        const openedAt = gateTimes[1] || gateTimes[0] || stamp;
+        const lastArrivalAt = Object.values(cities).map((c) => c && c.at).filter(Boolean).sort().pop() || openedAt;
+        event = {
+          status: 'active',
+          openedAt,
+          windowStart: gateTimes[0] || openedAt,
+          lastArrivalAt,
+          closesAt: addHours(lastArrivalAt, CFG.closeHours),
+          gate,
+          blues: {},
+        };
+      }
+
+      return {
+        ...st,
+        event,
+        gate,
+        cities,
+        stats: { ...(st.stats || {}), arrived, pending: Object.keys(cities).length - arrived, gatePassed },
+      };
     }
 
     function widgetState() {
@@ -174,7 +284,7 @@
       const frameEl = $('coldLabFrame');
       if (frameEl) frameEl.textContent = mode === 'live' ? '实况' : `帧 ${frame + 1}/${demo.hours}`;
 
-      view.setState(mode === 'live' ? (window.COLD_AIR || null) : currentState());
+      view.setState(currentState());
       renderMarks();
       renderVerdict();
       renderFields();
@@ -266,9 +376,10 @@
       }
 
       if (note) {
+        const manual = forced.size ? ` · 手动判定 ${forced.size} 市` : '';
         note.textContent = mode === 'live'
-          ? '实况数据只读；切回演示可继续回放与微调'
-          : `由 cold-air-engine.js 逐帧重算${span === demo.hours ? ' · 与线上判定一致' : ` · 输入窗口 ${span}h`}`;
+          ? `实况快照 · 手动判定可用${manual}`
+          : `由 cold-air-engine.js 逐帧重算${span === demo.hours ? ' · 与线上判定一致' : ` · 输入窗口 ${span}h`}${manual}`;
       }
     }
 
@@ -310,6 +421,14 @@
         const el = $(id);
         if (el) el.disabled = live;
       }
+      // 手动判定在实况与演示下都可用：只覆盖展示，不改原始序列
+      const want = markSel ? forced.get(markSel.value) : null;
+      const arrivedBtn = $('coldLabMarkArrived');
+      const pendingBtn = $('coldLabMarkPending');
+      if (arrivedBtn) arrivedBtn.classList.toggle('is-on', want === 'arrived');
+      if (pendingBtn) pendingBtn.classList.toggle('is-on', want === 'pending');
+      const resetMark = $('coldLabMarkReset');
+      if (resetMark) resetMark.disabled = !forced.size;
       const liveBtn = $('coldLabLive');
       if (liveBtn) liveBtn.textContent = live ? '返回演示' : '回到实况';
       if (live) stopPlay();
@@ -413,6 +532,22 @@
       });
     }
 
+    const markSel = $('coldLabMarkCity');
+    if (markSel) {
+      markSel.innerHTML = adcodes.map((ad) => {
+        const name = (cityMeta.get(ad) || {}).short || ad;
+        return `<option value="${ad}">${name}${GATE_STATIONS[ad] ? '（关口）' : ''}</option>`;
+      }).join('');
+      if (series['440100']) markSel.value = '440100';
+      markSel.addEventListener('change', renderControls);
+    }
+
+    function markSelected(want) {
+      if (!markSel || !markSel.value) return;
+      forced.set(markSel.value, want);
+      renderFrame();
+    }
+
     const range = $('coldLabRange');
     if (range) {
       range.max = String(lastFrame);
@@ -474,6 +609,16 @@
     if (resetBtn) resetBtn.addEventListener('click', resetStation);
     const clearBtn = $('coldLabClear');
     if (clearBtn) clearBtn.addEventListener('click', clearAll);
+
+    const markArrivedBtn = $('coldLabMarkArrived');
+    if (markArrivedBtn) markArrivedBtn.addEventListener('click', () => markSelected('arrived'));
+    const markPendingBtn = $('coldLabMarkPending');
+    if (markPendingBtn) markPendingBtn.addEventListener('click', () => markSelected('pending'));
+    const markResetBtn = $('coldLabMarkReset');
+    if (markResetBtn) markResetBtn.addEventListener('click', () => {
+      forced.clear();
+      renderFrame();
+    });
 
     const spanBox = $('coldLabSpan');
     if (spanBox) spanBox.addEventListener('click', (event) => {

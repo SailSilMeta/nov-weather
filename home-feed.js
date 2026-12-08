@@ -183,7 +183,21 @@
     };
   }
 
-  // 四站全未达标且过程未开启：地图进入空状态
+  // 城市是否视为“已抵达”：过程内的城市达标，或该站作为南岭关口已单独达标
+  function isArrived(ad, cur) {
+    const city = cur.cities[ad];
+    if (city && city.status === 'arrived') return true;
+    const gate = cur.gate[ad];
+    return !!(gate && gate.passed);
+  }
+
+  function gateOf(ad) {
+    const cur = current();
+    const gate = cur.gate[ad];
+    return gate && gate.passed ? gate : null;
+  }
+
+  // 关口全未达标且过程未开启：地图进入空状态
   function isEmpty() {
     if (mapView === 'wind') return false;
     const cur = current();
@@ -252,7 +266,8 @@
     const city = cityOf(name);
     if (!city) return '';
     const d = withLive(city.data, city.adcode, state);
-    const gateLine = city.gate && city.gate.passed ? `<li>南岭关口已破</li>` : '';
+    const gate = gateOf(city.adcode);
+    const gateLine = gate ? `<li>南岭关口已破</li>` : '';
     if (d && d.status === 'arrived') {
       return `<div class="cold-tip">
         <div class="cold-tip-head"><b>${name}</b><span class="cold-tip-tag is-arrived">已抵达</span></div>
@@ -261,6 +276,19 @@
           <li>累计降温 <b>${d.drop.toFixed(1)}℃</b></li>
           <li>${d.kind}</li>
           <li>当前气温 ${d.t == null ? '--' : `${d.t.toFixed(1)}℃`}</li>
+          ${gateLine}
+        </ul>
+      </div>`;
+    }
+    if (gate) {
+      const t = gate.t != null ? `${gate.t.toFixed(1)}℃` : '--';
+      const drop = gate.drop != null ? `${gate.drop.toFixed(1)}℃` : '--';
+      return `<div class="cold-tip">
+        <div class="cold-tip-head"><b>${name}</b><span class="cold-tip-tag is-arrived">已抵达</span></div>
+        <p>南岭关口达标 ${gate.at ? fmtTime(gate.at) : ''}</p>
+        <ul>
+          <li>累计降温 <b>${drop}</b></li>
+          <li>当前气温 ${t}</li>
           ${gateLine}
         </ul>
       </div>`;
@@ -339,23 +367,25 @@
     const meta = byAd.get(ad);
     if (!meta) return '';
     const d = withLive(cur.cities[ad], ad, cur.data) || null;
-    const arrived = !!(d && d.status === 'arrived');
+    const gate = gateOf(ad);
+    const arrived = isArrived(ad, cur);
     // 已抵达看过程累计降温，未抵达看近 3h 变化
     let dropLabel = '近3h降温';
     let dropText = '--';
     if (arrived) {
       dropLabel = '累计降温';
-      if (d.drop != null) dropText = `${d.drop.toFixed(1)}℃`;
+      const drop = d && d.drop != null ? d.drop : gate && gate.drop;
+      if (drop != null) dropText = `${drop.toFixed(1)}℃`;
     } else if (d && d.drop3h != null) {
       dropLabel = d.drop3h < 0 ? '近3h升温' : '近3h降温';
       dropText = `${Math.abs(d.drop3h).toFixed(1)}℃`;
     }
     let tag = { text: '--', cls: 'is-none' };
     if (arrived) {
-      tag = /锋面/.test(d.kind || '') ? { text: '锋面冷', cls: 'is-wet' } : { text: '干冷', cls: 'is-dry' };
+      tag = /锋面/.test(d && d.kind || '') ? { text: '锋面冷', cls: 'is-wet' } : { text: gate && !d ? '关口达标' : '干冷', cls: gate && !d ? 'is-arrived' : 'is-dry' };
     }
     const facts = [
-      ['气温', d && d.t != null ? `${d.t.toFixed(1)}℃` : '--'],
+      ['气温', d && d.t != null ? `${d.t.toFixed(1)}℃` : gate && gate.t != null ? `${gate.t.toFixed(1)}℃` : '--'],
       [dropLabel, dropText],
       ['风向风力', windOf(d)],
       ['降水', d && d.rain != null ? `${d.rain.toFixed(1)}mm` : '--'],
@@ -375,10 +405,7 @@
   function renderCityCard() {
     if (!cityTabsEl || !cityListEl) return;
     const cur = current();
-    const countArrived = (region) => region.ads.filter((ad) => {
-      const city = cur.cities[ad];
-      return !!(city && city.status === 'arrived');
-    }).length;
+    const countArrived = (region) => region.ads.filter((ad) => isArrived(ad, cur)).length;
     const totalArrived = CITY_REGIONS.reduce((sum, region) => sum + countArrived(region), 0);
     if (cityChipEl) {
       cityChipEl.textContent = cur.active ? `已抵达 ${totalArrived}/${GD_CITIES.length}` : '监测中';
@@ -421,7 +448,8 @@
         };
       }
       const city = cur.cities[String(feature.properties.adcode)];
-      const arrived = !!(city && city.status === 'arrived');
+      const adcode = String(feature.properties.adcode);
+      const arrived = isArrived(adcode, cur);
       return {
         name: short,
         value: arrived ? 1 : 0,
@@ -430,8 +458,7 @@
     });
     // 港澳只点亮色块、不显示名称，也不出 tooltip
     for (const region of HK_MO_FOLLOW) {
-      const adjacent = cur.cities[region.ad];
-      const lit = !!(adjacent && adjacent.status === 'arrived');
+      const lit = isArrived(region.ad, cur);
       data.push({
         name: region.name,
         value: wind ? null : lit ? 1 : 0,
@@ -498,7 +525,7 @@
       const px = inst.convertToPixel({ seriesIndex: 0 }, gate.center);
       if (!px || !Number.isFinite(px[0]) || !Number.isFinite(px[1])) continue;
       const passed = !!(gateNow[gate.ad] && gateNow[gate.ad].passed);
-      // 四站全部达标（过程已开启）时改为橙底白边三角，过程结束再回到未达标样式
+      // 过程开启（满两站达标）后改为橙底白边三角，过程结束再回到未达标样式
       graphic.push({
         type: 'polygon',
         silent: true,
@@ -555,8 +582,7 @@
     const cur = current();
     let arrived = 0;
     for (const feature of GD_CITIES) {
-      const city = cur.cities[String(feature.properties.adcode)];
-      if (city && city.status === 'arrived') arrived += 1;
+      if (isArrived(String(feature.properties.adcode), cur)) arrived += 1;
     }
     const total = GD_CITIES.length;
     const arrivedPct = total ? Math.round((arrived / total) * 100) : 0;
@@ -966,7 +992,7 @@
         metaEl.textContent = `过程开启 ${fmtTime(event.openedAt)} · 预计 ${fmtTime(event.closesAt)} 关闭`;
       } else {
         const closed = state.closedAt ? `上次过程已于 ${fmtTime(state.closedAt)} 结束 · ` : '';
-        metaEl.textContent = `${closed}南岭四站 ${gatePassed}/4 达标 · 等待冷空气主体南下`;
+        metaEl.textContent = `${closed}南岭关口 ${gatePassed}/4 达标 · 满 2 站开启过程`;
       }
     }
 
@@ -974,8 +1000,8 @@
     const pendingCities = [];
     for (const feature of GD_CITIES) {
       const short = feature.properties.short;
-      const city = cities[String(feature.properties.adcode)];
-      (city && city.status === 'arrived' ? arrivedCities : pendingCities).push(short);
+      const adcode = String(feature.properties.adcode);
+      (isArrived(adcode, cur) ? arrivedCities : pendingCities).push(short);
     }
 
     if (!isActive) {
@@ -992,7 +1018,7 @@
         const html = list
           .map((name) => {
             const city = cityOf(name);
-            const arrived = city && city.data && city.data.status === 'arrived';
+            const arrived = city && isArrived(city.adcode, cur);
             return `<span class="cold-strip-item${arrived ? ' is-arrived' : ''}">${dot('')}${name}</span>`;
           })
           .join('');

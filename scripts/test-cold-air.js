@@ -150,7 +150,7 @@ function build(gzFrom = 3, hours = 24) {
 
 const initial = buildState(build(3, 7), {});
 let state = initial;
-assert.strictEqual(RULE_VERSION, 2);
+assert.strictEqual(RULE_VERSION, 3);
 assert.strictEqual(state.ruleVersion, RULE_VERSION);
 assert.strictEqual(state.event.status, 'active', 'event should open');
 assert.strictEqual(state.openedAt, undefined);
@@ -213,21 +213,41 @@ assert.strictEqual(state.cities['440100'].at, key(39));
 assert.strictEqual(state.event.closesAt, key(63));
 
 const gateSnapshot = (times) => Object.fromEntries(GATES.map((ad, i) => [ad, gatePair(6, 1.6, 350, times[i])]));
-const three = gateSnapshot([24, 24, 24, 24]);
-three[GATES[3]][1].temp = 20;
-const partial = buildState(three, {});
-assert.strictEqual(partial.event.status, 'watching', 'three of four gates cannot open an event');
-assert.strictEqual(partial.stats.gatePassed, 3);
+// 规则：任意两站达标即开启过程，单站达标仍只是待抵达
+const one = gateSnapshot([24, 24, 24, 24]);
+for (const ad of GATES.slice(1)) one[ad][1].temp = 20;
+const lone = buildState(one, {});
+assert.strictEqual(lone.event.status, 'watching', 'a single qualifying gate cannot open an event');
+assert.strictEqual(lone.stats.gatePassed, 1);
+
+const twoGates = gateSnapshot([24, 25, 24, 24]);
+for (const ad of GATES.slice(2)) twoGates[ad][1].temp = 20;
+const pair = buildState(twoGates, {});
+assert.strictEqual(pair.event.status, 'active', 'two qualifying gates open the event');
+assert.strictEqual(pair.stats.gatePassed, 2);
+assert.strictEqual(pair.event.openedAt, key(25), 'second gate opens the event');
+
+// 两站开启过程后，城市仍按各自的达标时刻逐渐转蓝
+const pairSeries = build(3, 7);
+for (const ad of ['441600', '441400']) {
+  for (const point of pairSeries[ad]) Object.assign(point, { temp: pairSeries[ad][0].temp, dir: 170 });
+}
+const pairCity = buildState(pairSeries, {});
+assert.strictEqual(pairCity.event.status, 'active', 'two gates plus a cooling city open the event');
+assert.strictEqual(pairCity.stats.gatePassed, 2);
+assert.strictEqual(pairCity.cities['440100'].status, 'arrived', 'city turns blue on its own timing');
+assert.strictEqual(pairCity.cities['440100'].at, key(6));
+assert.strictEqual(pairCity.cities['440300'].status, 'pending', 'cities without a drop stay pending');
+
 for (const [times, status] of [
   [[24, 25, 26, 27], 'active'],
-  [[24, 25, 26, 60], 'active'],
-  [[24, 25, 26, 61], 'watching'],
+  [[0, 40, 80, 120], 'watching'],
 ]) {
   const snapshot = buildState(gateSnapshot(times), {});
   assert.strictEqual(snapshot.stats.gatePassed, 4);
-  assert.strictEqual(snapshot.event.status, status, `gate span ${times[3] - times[0]}h`);
+  assert.strictEqual(snapshot.event.status, status, `gate span ${times.join('/')}`);
   for (const [i, ad] of GATES.entries()) assert.strictEqual(snapshot.gate[ad].at, key(times[i]));
-  if (status === 'active') assert.strictEqual(snapshot.event.openedAt, key(times[3]), 'last gate opens the event');
+  if (status === 'active') assert.strictEqual(snapshot.event.openedAt, key(times[1]), 'the earliest qualifying pair opens the event');
 }
 
 for (const version of [undefined, 1]) {
