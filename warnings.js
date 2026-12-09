@@ -8,6 +8,9 @@
   const GD_FIRE_SNAPSHOT = 'data/gd-fire.json';
   const GD_LEVELS = { 红色: 'red', 橙色: 'orange', 黄色: 'yellow', 蓝色: 'blue', 白色: 'white' };
   const SNAPSHOT_MAX_AGE = 30 * 60e3;
+  // 缺席确认：内地预警连续两次刷新都不在上游列表、且距首次缺席 ≥5 分钟，才真正撤下
+  const EXIT_CONFIRM_PASSES = 2;
+  const EXIT_CONFIRM_WINDOW = 5 * 60e3;
   const PAGE_SIZE = 100;
   const MAX_PAGES = 8;
   const TYPE_DEFS = [
@@ -76,6 +79,7 @@
   const state = {
     alerts: [],
     warningCandidates: [],
+    pendingExit: new Map(),
     groups: [],
     snapshotById: new Map(),
     snapshotByTitle: new Map(),
@@ -154,8 +158,11 @@
     const typeDef = detectType(title);
     const level = detectLevel(title);
     const ts = parseTime(raw.issuetime || raw.issuedAt || '');
+    const id = String(raw.alertid || raw.id || title);
+    // 国家发布中心的 alertid 以 6 位行政区划码开头（如 610327_xxx = 陇县），据此精确到区县
+    const codeMatch = id.match(/^\d{6}/);
     return {
-      id: String(raw.alertid || raw.id || title),
+      id,
       title,
       place,
       province,
@@ -169,6 +176,7 @@
       levelRank: level.rank,
       levelGrade: level.grade,
       ts,
+      adcode: codeMatch ? codeMatch[0] : '',
       source: fallbackSource || 'live',
       url: raw.url ? `https://www.nmc.cn${String(raw.url).startsWith('/') ? '' : '/'}${raw.url}` : `https://www.nmc.cn/publish/alarm/${encodeURIComponent(String(raw.alertid || raw.id || ''))}.html`,
     };
@@ -213,6 +221,33 @@
       if (!prev || item.levelRank > prev.levelRank || (item.levelRank === prev.levelRank && item.ts > prev.ts)) map.set(key, item);
     }
     return [...map.values()];
+  }
+
+  const mainlandSource = (alert) => (alert.source === 'live' || alert.source === 'snapshot') && !alert.publisher;
+  const alertKey = (alert) => `${alert.typeKey}|${alert.place}`;
+
+  // 缺席确认：上游列表里没有它时先挂起，连续两次刷新都不见、且距首次缺席满 5 分钟才真正撤下，
+  // 避免发布中心列表偶发抖动造成预警闪烁。港澳、珠海强季风、森林火险走各自来源，不参与。
+  function mergeLiveAlerts(fresh, now = Date.now()) {
+    const freshKeys = new Set(fresh.map(alertKey));
+    const keep = [];
+    const nextPending = new Map();
+    for (const alert of state.alerts) {
+      const key = alertKey(alert);
+      if (!mainlandSource(alert) || freshKeys.has(key)) {
+        keep.push(alert);
+        continue;
+      }
+      const prev = state.pendingExit.get(key);
+      const record = prev
+        ? { since: prev.since, misses: prev.misses + 1 }
+        : { since: now, misses: 1 };
+      if (record.misses >= EXIT_CONFIRM_PASSES && now - record.since >= EXIT_CONFIRM_WINDOW) continue;
+      nextPending.set(key, { ...record, alert });
+      keep.push({ ...alert, pendingExit: true, exitSince: record.since });
+    }
+    state.pendingExit = nextPending;
+    return dedupe(keep.concat(fresh));
   }
 
   function groupAlerts(alerts) {
@@ -953,7 +988,7 @@
       if (seq !== state.seq) return;
       const raw = [first, ...rest.filter(Boolean)].flatMap((p) => p.list || []);
       state.warningCandidates = raw.map((item) => normalizeAlert(item, 'live')).filter(Boolean);
-      state.alerts = dedupe(state.warningCandidates.concat(state.testAlerts || []));
+      state.alerts = mergeLiveAlerts(state.warningCandidates.concat(state.testAlerts || []));
       state.source = '中央气象台';
       state.snapshotValidUntil = 0;
       state.snapshotNote = '';
@@ -982,6 +1017,7 @@
       state.snapshotNote = snapshot ? '' : '内地预警数据暂不可用（快照过期或读取失败）';
       const fallback = snapshot ? snapshot.alerts.map((item) => normalizeAlert(item, 'snapshot')).filter(Boolean)
         .map((alert) => ({ ...alert, validUntil: state.snapshotValidUntil })) : [];
+      state.pendingExit.clear();
       state.warningCandidates = [...fallback, ...extra];
       state.alerts = dedupe(state.warningCandidates.concat(state.testAlerts || []));
       state.source = [snapshot ? '中国天气网快照' : '', gd ? '广东省气象局' : ''].filter(Boolean).join(' / ');
