@@ -114,6 +114,7 @@ function firePayload(data, stale) {
     citiesTotal: (data && data.citiesTotal) || CITIES.length,
     count: (data && data.count) || 0,
     alerts: (data && Array.isArray(data.alerts)) ? data.alerts : [],
+    signals: (data && Array.isArray(data.signals)) ? data.signals : [],
   };
 }
 

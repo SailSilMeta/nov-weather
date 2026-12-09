@@ -89,6 +89,8 @@
     snapshotNote: '',
     gdFireValidUntil: 0,
     gdFireNote: '',
+    gdSignals: [],
+    gdSignalIndex: null,
     expiryTimer: null,
     updatedAt: 0,
     source: '中央气象台',
@@ -226,10 +228,34 @@
   const mainlandSource = (alert) => (alert.source === 'live' || alert.source === 'snapshot') && !alert.publisher;
   const alertKey = (alert) => `${alert.typeKey}|${alert.place}`;
 
+  // 广东省内区县级预警的退出以省台（gd121）实时信号表为准：省台地图上没有该区县该类型信号，立即下架
+  const gdCountyCode = (alert) => {
+    const code = String(alert && alert.adcode || '');
+    return /^44\d{4}$/.test(code) && !code.endsWith('00') ? code : '';
+  };
+  function gdExitIndex(now) {
+    const idx = state.gdSignalIndex;
+    if (!idx || !idx.ready) return null;
+    if (now - idx.at >= SNAPSHOT_MAX_AGE) return null;
+    return idx;
+  }
+  function gdHasSignal(idx, alert) {
+    const set = idx.byAdcode.get(gdCountyCode(alert));
+    return Boolean(set && set.has(alert.typeKey));
+  }
+
+  function gdCull(list, idx) {
+    if (!idx) return list;
+    return list.filter((alert) => !(alert.province === '广东省' && gdCountyCode(alert) && !gdHasSignal(idx, alert)));
+  }
+
   // 缺席确认：上游列表里没有它时先挂起，连续两次刷新都不见、且距首次缺席满 5 分钟才真正撤下，
   // 避免发布中心列表偶发抖动造成预警闪烁。港澳、珠海强季风、森林火险走各自来源，不参与。
   function mergeLiveAlerts(fresh, now = Date.now()) {
-    const freshKeys = new Set(fresh.map(alertKey));
+    const idx = gdExitIndex(now);
+    // 省台信号表：广东区县级预警若省台地图上没有该县该类型信号，连"在国台列表里"的也一并下架
+    const incoming = gdCull(fresh, idx);
+    const freshKeys = new Set(incoming.map(alertKey));
     const keep = [];
     const nextPending = new Map();
     for (const alert of state.alerts) {
@@ -238,6 +264,8 @@
         keep.push(alert);
         continue;
       }
+      // 广东区县级：国台列表还在、但省台已撤，跟着省台走，不走 5 分钟确认
+      if (idx && alert.province === '广东省' && gdCountyCode(alert) && !gdHasSignal(idx, alert)) continue;
       const prev = state.pendingExit.get(key);
       const record = prev
         ? { since: prev.since, misses: prev.misses + 1 }
@@ -247,7 +275,7 @@
       keep.push({ ...alert, pendingExit: true, exitSince: record.since });
     }
     state.pendingExit = nextPending;
-    return dedupe(keep.concat(fresh));
+    return dedupe(keep.concat(incoming));
   }
 
   function groupAlerts(alerts) {
@@ -694,7 +722,23 @@
     }
     const fetchedAt = payload && freshSnapshotTime(payload.fetchedAt);
     if (!fetchedAt || !Array.isArray(payload.alerts)) return null;
-    return { alerts: payload.alerts, mode, fetchedAt };
+    const signalPack = Array.isArray(payload.signals) && payload.signals.length
+      ? { list: payload.signals, partial: Boolean(payload.partial) }
+      : await loadGdSignalSnapshot();
+    return { alerts: payload.alerts, mode, fetchedAt, signals: signalPack.list, partial: signalPack.partial };
+  }
+
+  // 线上云函数还没带上省台信号时，退回 10 分钟一刷的静态快照补齐信号表
+  async function loadGdSignalSnapshot() {
+    try {
+      const res = await fetch(`${GD_FIRE_SNAPSHOT}?t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return { list: [], partial: true };
+      const json = await res.json();
+      if (!freshSnapshotTime(json.fetchedAt) || !Array.isArray(json.signals)) return { list: [], partial: true };
+      return { list: json.signals, partial: Boolean(json.partial) };
+    } catch (e) {
+      return { list: [], partial: true };
+    }
   }
 
   function normalizeGdFire(row, mode) {
@@ -725,9 +769,27 @@
     };
   }
 
+  // 省台信号索引：按区县码把"哪个县现在有哪类信号"建成表，供下架判定与佐证使用
+  function gdSignalIndex(signals, fetchedAt, partial) {
+    const byAdcode = new Map();
+    for (const signal of signals || []) {
+      const code = String(signal && (signal.adcode || '') || '').trim();
+      if (!/^44\d{4}$/.test(code)) continue;
+      const typeKey = detectType(String(signal.title || '')).key;
+      const set = byAdcode.get(code) || new Set();
+      set.add(typeKey);
+      byAdcode.set(code, set);
+    }
+    return { byAdcode, at: fetchedAt || 0, ready: Boolean(fetchedAt) && !partial };
+  }
+
   function gdFireAlerts(gd) {
     state.gdFireValidUntil = gd ? gd.fetchedAt + SNAPSHOT_MAX_AGE : 0;
     state.gdFireNote = gd ? '' : '广东森林火险数据暂不可用（快照过期或读取失败）';
+    if (gd) {
+      state.gdSignals = Array.isArray(gd.signals) ? gd.signals : [];
+      state.gdSignalIndex = gdSignalIndex(state.gdSignals, gd.fetchedAt, gd.partial);
+    }
     if (!gd) return [];
     return gd.alerts.map((row) => normalizeGdFire(row, gd.mode)).filter(Boolean)
       .map((alert) => ({ ...alert, validUntil: state.gdFireValidUntil }));
@@ -987,20 +1049,22 @@
       const rest = await Promise.all(Array.from({ length: Math.max(0, totalPages - 1) }, (_, i) => fetchNmcPage(i + 2).catch(() => null)));
       if (seq !== state.seq) return;
       const raw = [first, ...rest.filter(Boolean)].flatMap((p) => p.list || []);
-      state.warningCandidates = raw.map((item) => normalizeAlert(item, 'live')).filter(Boolean);
+      // 先落省台信号表：广东区县级预警的下架跟着它走，所以要在合并前就拿到
+      const gd = await gdPromise;
+      const gdExtras = gdFireAlerts(gd);
+      if (seq !== state.seq) return;
+      state.warningCandidates = gdCull(raw.map((item) => normalizeAlert(item, 'live')).filter(Boolean), gdExitIndex(Date.now()));
       state.alerts = mergeLiveAlerts(state.warningCandidates.concat(state.testAlerts || []));
-      state.source = '中央气象台';
+      state.source = gd && Array.isArray(gd.alerts) && gd.alerts.length ? '中央气象台 / 广东省气象局' : '中央气象台';
       state.snapshotValidUntil = 0;
       state.snapshotNote = '';
       state.updatedAt = Date.now();
       state.groups = groupAlerts(state.alerts);
       state.lastLoad = Date.now();
       render();
-      const gd = await gdPromise;
-      if (seq !== state.seq) return;
-      const extra = gdFireAlerts(gd);
-      state.warningCandidates = state.warningCandidates.concat(extra);
+      const extra = Array.isArray(gdExtras) ? gdExtras : [];
       if (extra.length) {
+        state.warningCandidates = state.warningCandidates.concat(extra);
         state.alerts = dedupe([...state.alerts, ...extra]);
         state.source = '中央气象台 / 广东省气象局';
         state.updatedAt = Math.max(state.updatedAt, gd.fetchedAt || 0);
