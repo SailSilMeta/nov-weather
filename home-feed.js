@@ -269,11 +269,15 @@
     const gate = gateOf(city.adcode);
     const gateLine = gate ? `<li>南岭关口已破</li>` : '';
     if (d && d.status === 'arrived') {
+      const level = d.level != null ? d.level : windLevelOf(d.spd);
+      const trigger = d.channel === 'shift'
+        ? `<li>转北风力 <b>${level == null ? '--' : `${level}级`}</b></li><li>24h降温 ${d.drop == null ? '--' : `${d.drop.toFixed(1)}℃`}</li>`
+        : `<li>24h降温 <b>${d.drop == null ? '--' : `${d.drop.toFixed(1)}℃`}</b></li>`;
       return `<div class="cold-tip">
         <div class="cold-tip-head"><b>${name}</b><span class="cold-tip-tag is-arrived">已抵达</span></div>
         <p>冷空气抵达 ${fmtTime(d.at)}</p>
         <ul>
-          <li>累计降温 <b>${d.drop.toFixed(1)}℃</b></li>
+          ${trigger}
           <li>${d.kind}</li>
           <li>当前气温 ${d.t == null ? '--' : `${d.t.toFixed(1)}℃`}</li>
           ${gateLine}
@@ -287,7 +291,7 @@
         <div class="cold-tip-head"><b>${name}</b><span class="cold-tip-tag is-arrived">已抵达</span></div>
         <p>南岭关口达标 ${gate.at ? fmtTime(gate.at) : ''}</p>
         <ul>
-          <li>累计降温 <b>${drop}</b></li>
+          <li>24h降温 <b>${drop}</b></li>
           <li>当前气温 ${t}</li>
           ${gateLine}
         </ul>
@@ -369,20 +373,33 @@
     const d = withLive(cur.cities[ad], ad, cur.data) || null;
     const gate = gateOf(ad);
     const arrived = isArrived(ad, cur);
-    // 已抵达看过程累计降温，未抵达看近 3h 变化
+    // 已抵达看触发通道：降温通道看 24h 降温，转北风通道看风力；未抵达看近 3h 变化
     let dropLabel = '近3h降温';
     let dropText = '--';
+    const channel = d && d.channel;
     if (arrived) {
-      dropLabel = '累计降温';
-      const drop = d && d.drop != null ? d.drop : gate && gate.drop;
-      if (drop != null) dropText = `${drop.toFixed(1)}℃`;
+      if (channel === 'shift') {
+        const level = d.level != null ? d.level : windLevelOf(d.spd);
+        dropLabel = '转北风力';
+        dropText = level == null ? '--' : `${level}级`;
+      } else {
+        dropLabel = '24h降温';
+        const drop = d && d.drop != null ? d.drop : gate && gate.drop;
+        if (drop != null) dropText = `${drop.toFixed(1)}℃`;
+      }
     } else if (d && d.drop3h != null) {
       dropLabel = d.drop3h < 0 ? '近3h升温' : '近3h降温';
       dropText = `${Math.abs(d.drop3h).toFixed(1)}℃`;
     }
     let tag = { text: '--', cls: 'is-none' };
     if (arrived) {
-      tag = /锋面/.test(d && d.kind || '') ? { text: '锋面冷', cls: 'is-wet' } : { text: gate && !d ? '关口达标' : '干冷', cls: gate && !d ? 'is-arrived' : 'is-dry' };
+      if (channel === 'shift') {
+        tag = { text: '风转北', cls: 'is-dry' };
+      } else if (channel === 'drop6' || channel === 'drop3') {
+        tag = /锋面/.test(d && d.kind || '') ? { text: '锋面冷', cls: 'is-wet' } : { text: '干冷', cls: 'is-dry' };
+      } else {
+        tag = { text: gate && !d ? '关口达标' : '干冷', cls: gate && !d ? 'is-arrived' : 'is-dry' };
+      }
     }
     const facts = [
       ['气温', d && d.t != null ? `${d.t.toFixed(1)}℃` : gate && gate.t != null ? `${gate.t.toFixed(1)}℃` : '--'],

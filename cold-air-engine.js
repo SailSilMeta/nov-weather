@@ -7,14 +7,18 @@
   // 南岭山口关键站：任意两站达标（且两站间隔不超过 gateSpanHours）= 冷空气主体越过南岭
   const GATE_STATIONS = { 440200: '韶关', 441800: '清远', 441600: '河源', 441400: '梅州' };
 
-  const RULE_VERSION = 3;
+  const RULE_VERSION = 4;
+  // 关口门槛（未变，仍只有这两条，与城市口径独立维护）
+  const GATE_RULES = [{ drop: 6, level: 2 }, { drop: 3, level: 3 }];
+  // 城市降温通道（数值目前与关口相同，但单独一份，改城市不会动到关口）
+  const CITY_DROP_RULES = [{ drop: 6, level: 2 }, { drop: 3, level: 3 }];
   const CFG = {
-    windHours: 3,        // 连续 3 小时稳定偏北风
-    tempHours: 4,        // 连续 4 小时气温不回升
-    gateRules: [{ drop: 6, level: 2 }, { drop: 3, level: 3 }],
+    gateRules: GATE_RULES,
+    cityDropRules: CITY_DROP_RULES,
+    cityShiftLevel: 3,   // 城市通道①：转北后风力 ≥3 级
+    cityShiftHours: 2,   // 城市通道①：且维持 ≥2 小时
     openGates: 2,        // 至少两站关口达标即开启冷空气过程
     gateSpanHours: 36,   // 开启过程的两站达标时间跨度上限，避免把不同过程的达标拼在一起
-    cityDrop: 3,         // 单站累计降温门槛 ℃
     minWindSpeed: 1.6,   // 2 级风下限 m/s
     maxSpread: 45,       // 风向稳定区间 ±45°
     closeHours: 24,      // 最后一个站点转蓝后 24h 关闭过程
@@ -70,50 +74,73 @@
     return s;
   }
 
-  // 从 fromIdx 起寻找首次达标时刻：稳定偏北风 + 连续不回升 + 累计降温
-  function qualifyAt(series, fromIdx, needDrop) {
-    for (let m = Math.max(0, fromIdx); m < series.length; m++) {
-      const s = runStart(series, m);
-      if (s < 0 || m - s + 1 < CFG.tempHours) continue;
-      const base = series[s - 1];
-      if (!base || base.temp == null) continue;
-      if (toMs(series[s].t) - toMs(base.t) > 2 * HOUR_MS) continue;
-      let ok = true;
-      for (let k = s; k <= m; k++) {
-        const cur = series[k];
-        if (cur.temp == null) { ok = false; break; }
-        if (k === s) continue;
-        const prev = series[k - 1];
-        if (toMs(cur.t) - toMs(prev.t) !== HOUR_MS) { ok = false; break; }
-        if (cur.temp > prev.temp + 0.05) { ok = false; break; }
-      }
-      if (!ok) continue;
-      const drop = round1(base.temp - series[m].temp);
-      if (drop < needDrop) continue;
+  // 城市通道①：风向从非北风一次性转到偏北，且 ≥3 级并维持 ≥2 小时
+  function northShift(series, index) {
+    const cur = series[index];
+    const prev = index > 0 ? series[index - 1] : null;
+    if (!cur || !prev) return false;
+    // 前一时次必须明确为非北风，且与当前只隔 1 小时，才算“一次性转北”
+    if (typeof prev.dir !== 'number' || isNorth(prev.dir)) return false;
+    if (toMs(cur.t) - toMs(prev.t) !== HOUR_MS) return false;
+    for (let k = index; k < index + CFG.cityShiftHours; k++) {
+      const point = series[k];
+      if (!point || !isNorth(point.dir)) return false;
+      if (!Number.isFinite(point.spd) || windLevel(point.spd) < CFG.cityShiftLevel) return false;
+      if (k > index && toMs(point.t) - toMs(series[k - 1].t) !== HOUR_MS) return false;
+    }
+    return true;
+  }
+
+  // 单站转蓝判定：三个通道任一成立即可
+  // ① 转北风：非北风一次性转偏北 + ≥3 级 + 维持 ≥2h（不管降温多少）
+  // ② 24h 降温 ≥6℃ 且北风 ≥2 级
+  // ③ 24h 降温 ≥3℃ 且北风 ≥3 级
+  function cityReading(series, index) {
+    const cur = series[index];
+    const base = cur ? series.find((x) => toMs(x.t) === toMs(cur.t) - 24 * HOUR_MS) : null;
+    const north = !!cur && isNorth(cur.dir);
+    const level = cur && Number.isFinite(cur.spd) ? windLevel(cur.spd) : null;
+    const drop = base && cur && Number.isFinite(base.temp) && Number.isFinite(cur.temp)
+      ? round1(base.temp - cur.temp) : null;
+    const shift = northShift(series, index);
+    const hitRule = CFG.cityDropRules.find((rule) => drop != null && north && level != null
+      && drop + 1e-9 >= rule.drop && level >= rule.level) || null;
+    const channel = shift ? 'shift' : hitRule ? `drop${hitRule.drop}` : '';
+    return {
+      north,
+      level,
+      drop,
+      baseT: base ? base.temp : null,
+      t: cur ? cur.temp : null,
+      shift,
+      rule: hitRule,
+      ok: !!channel,
+      channel,
+    };
+  }
+
+  // 城市首次转蓝时刻（at 严格晚于 minAt）
+  function findCityQualify(series, minAt) {
+    for (let m = 0; m < series.length; m++) {
+      const cur = series[m];
+      if (!cur || (minAt && cur.t <= minAt)) continue;
+      const reading = cityReading(series, m);
+      if (!reading.ok) continue;
+      const s = Math.max(0, runStart(series, m));
       const rain = round1(series.slice(s, m + 1).reduce((sum, x) => sum + (x.rain || 0), 0));
       return {
-        at: series[m].t,
-        idx: m,
+        at: cur.t,
         sAt: series[s].t,
-        drop,
-        baseT: base.temp,
-        t: series[m].temp,
+        drop: reading.drop,
+        level: reading.level,
+        channel: reading.channel,
+        baseT: reading.baseT,
+        t: cur.temp,
         rain,
         kind: rain >= 0.1 ? '锋面型南下' : '干冷南下',
       };
     }
     return null;
-  }
-
-  // 首个晚于 minAt 的达标时刻（同一段北风里可持续达标，需要越过已处理的那次）
-  function findQualify(series, minAt, needDrop) {
-    let from = 0;
-    for (;;) {
-      const hit = qualifyAt(series, from, needDrop);
-      if (!hit) return null;
-      if (!minAt || hit.at > minAt) return hit;
-      from = hit.idx + 1;
-    }
   }
 
   function gateReading(series, index) {
@@ -195,9 +222,9 @@
     const openedAt = prev.event && prev.event.status === 'active' ? prev.event.openedAt : '';
     const windowStart = prev.event && prev.event.status === 'active' ? prev.event.windowStart : '';
 
-    // 2) 城市达标（≥3℃），仅在事件窗口内生效
+    // 2) 城市达标：三通道任一成立即转蓝，仅在事件窗口内生效
     const citySeries = Object.entries(seriesByAdcode);
-    const cityHitAfter = (series, minAt) => (series.length ? findQualify(series, minAt, CFG.cityDrop) : null);
+    const cityHitAfter = (series, minAt) => (series.length ? findCityQualify(series, minAt) : null);
 
     let status = 'watching';
     let event = null;
@@ -270,7 +297,10 @@
       const tempNow = cur.temp != null ? cur.temp : null;
       const drop3h = back3 && back3.temp != null && tempNow != null ? round1(back3.temp - tempNow) : 0;
       cities[ad] = hit
-        ? { status: 'arrived', at: hit.at, drop: hit.drop, rain: hit.rain, kind: hit.kind, t: tempNow, dir: cur.dir, spd: cur.spd }
+        ? {
+            status: 'arrived', at: hit.at, drop: hit.drop, level: hit.level, channel: hit.channel,
+            rain: hit.rain, kind: hit.kind, t: tempNow, dir: cur.dir, spd: cur.spd,
+          }
         : {
             status: 'pending',
             t: tempNow,
@@ -317,12 +347,15 @@
     CFG,
     RULE_VERSION,
     GATE_STATIONS,
+    GATE_RULES,
+    CITY_DROP_RULES,
     openMoment,
     buildState,
     gateReading,
     findGateQualify,
-    qualifyAt,
-    findQualify,
+    cityReading,
+    findCityQualify,
+    northShift,
     runStart,
     isNorth,
     windText,

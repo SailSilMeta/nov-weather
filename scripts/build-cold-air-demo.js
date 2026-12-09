@@ -3,8 +3,11 @@ const path = require('path');
 const { buildState, toKey } = require('../cold-air-engine');
 
 const OUT = path.join(__dirname, '..', 'data', 'cold-air-demo.js');
-const START = '2026-11-18T00:00';
-const HOURS = 60;
+const START = '2026-11-17T00:00';
+// 前 24 帧是“转北前”的暖背景：24h 降温通道需要 24 小时的对比样本，缺了它各城市会一起挤在开头达标
+const PRELUDE = 24;
+const COLD_HOURS = 60;
+const HOURS = PRELUDE + COLD_HOURS;
 
 // 合成一场自北向南的冷空气过程：南岭四站先达标，随后城市依次转蓝，最后满 24h 关闭
 const PLAN = {
@@ -37,14 +40,17 @@ const hourKey = (h) => {
 };
 
 function sampleFor(plan, h) {
-  if (h < plan.from) {
-    return { t: hourKey(h), temp: Math.round((plan.base + (h % 2 ? 0.2 : 0)) * 10) / 10, dir: 172 + (h % 3) * 4, spd: 2.4 + (h % 3) * 0.4, rain: 0 };
+  const c = h - PRELUDE;
+  // 前史：平稳暖背景（偏南风、无降温），给 24h 降温口径提供基准
+  if (c < 0) return { t: hourKey(h), temp: Math.round(plan.base * 10) / 10, dir: 172, spd: 2.4, rain: 0 };
+  if (c < plan.from) {
+    return { t: hourKey(h), temp: Math.round((plan.base + (c % 2 ? 0.2 : 0)) * 10) / 10, dir: 172 + (c % 3) * 4, spd: 2.4 + (c % 3) * 0.4, rain: 0 };
   }
-  const cold = Math.min((h - plan.from + 1) * plan.rate, 8.6);
-  const temp = Math.round((plan.base - cold + (h > 40 ? (h - 40) * 0.1 : 0)) * 10) / 10;
-  const dir = h <= 36 ? 350 + (h % 3 - 1) * 6 : 88 + (h % 2) * 4;
-  const spd = h <= 36 ? 4.2 + (h % 3) * 0.5 : 2.6;
-  const raining = plan.rain && h >= plan.from && h <= plan.from + 3;
+  const cold = Math.min((c - plan.from + 1) * plan.rate, 8.6);
+  const temp = Math.round((plan.base - cold + (c > 40 ? (c - 40) * 0.1 : 0)) * 10) / 10;
+  const dir = c <= 36 ? 350 + (c % 3 - 1) * 6 : 88 + (c % 2) * 4;
+  const spd = c <= 36 ? 4.2 + (c % 3) * 0.5 : 2.6;
+  const raining = plan.rain && c >= plan.from && c <= plan.from + 3;
   return { t: hourKey(h), temp, dir, spd, rain: raining ? 0.6 : 0 };
 }
 

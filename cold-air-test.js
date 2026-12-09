@@ -84,7 +84,7 @@
     const engine = window.COLD_AIR_ENGINE;
     const demo = window.COLD_AIR_DEMO;
     const view = window.COLD_AIR_VIEW;
-    const { CFG, GATE_STATIONS, buildState, gateReading, runStart, round1, windText, windLevel, addHours } = engine;
+    const { CFG, GATE_STATIONS, buildState, gateReading, cityReading, round1, windText, windLevel, addHours } = engine;
     if (!demo || !demo.series || !demo.hours) return null;
 
     const clone = (obj) => JSON.parse(JSON.stringify(obj));
@@ -340,36 +340,22 @@
         } else {
           const arr = series[ad] || [];
           const idx = Math.min(frame, arr.length - 1);
-          const s = arr.length ? runStart(arr, idx) : -1;
-          const northH = s >= 0 ? idx - s + 1 : 0;
-          let steady = s >= 0;
-          if (steady) {
-            for (let k = s + 1; k <= idx; k++) {
-              if (arr[k].temp == null || arr[k - 1].temp == null || arr[k].temp > arr[k - 1].temp + 0.05) {
-                steady = false;
-                break;
-              }
-            }
-          }
-          const steadyH = steady ? idx - s + 1 : 0;
-          const base = s > 0 ? arr[s - 1] : null;
-          const hasBase = !!(base && base.temp != null && arr[idx] && arr[idx].temp != null);
-          const drop = hasBase ? round1(base.temp - arr[idx].temp) : 0;
-          const orig = (baseSeries[ad] || [])[idx];
-          const manual = orig && orig.temp != null && arr[idx] && arr[idx].temp != null ? round1(orig.temp - arr[idx].temp) : 0;
-          const natural = idx >= 3 && arr[idx - 3] && arr[idx - 3].temp != null && arr[idx].temp != null
-            ? round1(arr[idx - 3].temp - arr[idx].temp) : 0;
-          const observed = Math.abs(manual) >= 0.1 ? manual : natural;
-          const need = CFG.cityDrop;
-          const kind = arr.slice(Math.max(0, s), idx + 1).reduce((sum, x) => sum + (x.rain || 0), 0) >= 0.1 ? '锋面型' : '干冷';
-          const dropLabel = hasBase
-            ? `降温 ${drop}℃ / ≥${need}℃`
-            : observed >= 0 ? `降温 ${observed}℃ · 待北风` : `升温 ${Math.abs(observed)}℃ · 待北风`;
+          const rd = arr.length ? cityReading(arr, idx) : null;
+          const latest = idx === arr.length - 1;
+          const rulesText = CFG.cityDropRules.map((rule) => `≥${rule.drop}℃+${rule.level}级`).join('，或 ');
+          const channelText = rd && rd.channel
+            ? ({ shift: '转北风通道', drop6: '24h降温6℃通道', drop3: '24h降温3℃通道' }[rd.channel] || rd.channel)
+            : '三条通道均未成立';
+          const arrivedNow = !!(city && city.status === 'arrived');
           items = [
-            [`${name} 北风 ${northH}h / 3h`, northH >= CFG.windHours],
-            [`不回升 ${steadyH}h / 4h`, steadyH >= CFG.tempHours],
-            [dropLabel, hasBase && drop >= need],
-            [`${kind}${city && city.status === 'arrived' ? ' · 已转蓝' : ''}`, !!(city && city.status === 'arrived')],
+            [`${name} ${rd && rd.north ? windText(arr[idx].dir) : '非北风'} ${rd && rd.level != null ? `${rd.level}级` : '风力缺测'}`,
+              !!(rd && rd.north && (rd.level || 0) >= 2)],
+            [rd && rd.drop != null ? `24h${rd.drop >= 0 ? '降温' : '升温'} ${Math.abs(rd.drop)}℃` : '缺少 24h 对比气温',
+              !!(rd && rd.drop != null && rd.drop >= 3)],
+            [`降温门槛 24h ${rulesText}`, !!(rd && rd.rule)],
+            [`非北风一次性转北 ≥${CFG.cityShiftLevel}级 维持${CFG.cityShiftHours}h${latest ? '（需下个整点确认）' : ''}`,
+              !!(rd && rd.shift)],
+            [`${channelText}${arrivedNow ? ' · 已转蓝' : ''}`, arrivedNow],
           ];
         }
         checks.innerHTML = items.map(([label, ok]) => `<span class="ct-check${ok ? ' is-ok' : ''}">${label}</span>`).join('');
