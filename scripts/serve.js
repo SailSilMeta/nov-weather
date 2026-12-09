@@ -281,6 +281,7 @@ function gdFirePayload(data = null, stale = true) {
     citiesTotal: (data && data.citiesTotal) || 0,
     count: (data && data.count) || 0,
     alerts: (data && Array.isArray(data.alerts)) ? data.alerts : [],
+    signals: (data && Array.isArray(data.signals)) ? data.signals : [],
   };
 }
 
