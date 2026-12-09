@@ -40,8 +40,25 @@
       },
     ];
   });
+  // 区县底图按 6 位行政区划码建索引：上游 alertid 前缀即 adcode，可精确到区县，不靠地名猜测
+  const COUNTY_BY_ADCODE = new Map();
+  const CITY_BY_ADCODE = new Map();
+  GD_WARNING_AREAS.forEach((feature) => {
+    const props = feature.properties;
+    if (props.adcode) COUNTY_BY_ADCODE.set(String(props.adcode), feature);
+    if (props.cityAdcode && props.city) CITY_BY_ADCODE.set(String(props.cityAdcode), props.city);
+  });
   const GD_ROTATION = 0;
   const GD_ROTATION_CENTER = [113.48, 22.85];
+
+  function hexAlpha(hex, alpha) {
+    const raw = String(hex || '').replace('#', '');
+    if (raw.length !== 6) return hex;
+    const r = parseInt(raw.slice(0, 2), 16);
+    const g = parseInt(raw.slice(2, 4), 16);
+    const b = parseInt(raw.slice(4, 6), 16);
+    return `rgba(${r},${g},${b},${alpha})`;
+  }
 
   function rotatePoint(point, deg = GD_ROTATION, center = GD_ROTATION_CENTER) {
     const rad = (deg * Math.PI) / 180;
@@ -461,9 +478,9 @@
   function mapRowsByArea(alerts, map) {
     const byName = new Map();
     const countyMode = Boolean(map.info && String(map.info.adcode) === '440000' && GD_COUNTIES.length);
-    const push = (key, alert) => {
+    const push = (key, alert, derived = false) => {
       const list = byName.get(key) || [];
-      list.push(alert);
+      list.push(derived ? { ...alert, derivedArea: true } : alert);
       byName.set(key, list);
     };
     if (countyMode) {
@@ -481,7 +498,20 @@
         const bare = place.replace(/·|\s/g, '');
         return bare === provinceFull || bare === `${provinceFull}全省` || bare === '全省';
       };
-      // 地名没有"·"分隔时按后缀匹配区县，例如 "广东省梅州市梅县区"
+      // 先按 adcode 精确到区县：alertid 前缀就是发布单位的 6 位区划码，6 位里的末两位为 00 则是市级发布
+      const resolveByAdcode = (alert) => {
+        const code = String(alert.adcode || '');
+        if (!/^\d{6}$/.test(code)) return null;
+        const feature = COUNTY_BY_ADCODE.get(code);
+        if (feature) return { feature, derived: false };
+        if (code.endsWith('00')) {
+          const cityName = CITY_BY_ADCODE.get(code);
+          const list = cityName ? countiesByCity.get(cityName) : null;
+          if (list && list.length) return { cityList: list, derived: true };
+        }
+        return null;
+      };
+      // 没有区划码时兜底按地名匹配：先看整名/后缀，再退到市级
       const matchCounty = (place) => {
         const tail = place.split('·').map((part) => part.trim()).filter(Boolean).pop() || place;
         if (countyByName.has(tail)) return countyByName.get(tail);
@@ -503,22 +533,35 @@
         }
         return best;
       };
+      const paintCounty = (feature, alert) => {
+        push(feature.properties.name, alert);
+        if (alert.source !== 'zhuhai') {
+          GD_WARNING_AREAS.filter((item) => item.properties.parentCounty === feature.properties.name)
+            .forEach((item) => push(item.properties.name, alert));
+        }
+      };
       for (const alert of alerts) {
         const place = String(alert.place || '').trim();
-        const hit = matchCounty(place);
-        if (hit) {
-          push(hit.properties.name, alert);
-          if (alert.source !== 'zhuhai') {
-            GD_WARNING_AREAS.filter((feature) => feature.properties.parentCounty === hit.properties.name)
-              .forEach((feature) => push(feature.properties.name, alert));
-          }
+        const hit = resolveByAdcode(alert);
+        if (hit && hit.feature) {
+          paintCounty(hit.feature, alert);
+          continue;
+        }
+        if (hit && hit.cityList) {
+          // 市级信号：区县图上用浅色+虚线表示"由此推算"，不再整片实色
+          hit.cityList.forEach((feature) => push(feature.properties.name, alert, true));
+          continue;
+        }
+        const named = matchCounty(place);
+        if (named) {
+          paintCounty(named, alert);
           continue;
         }
         if (alert.scopeOnly) continue;
         const cityName = matchCity(place);
         const list = cityName ? countiesByCity.get(cityName) : null;
         if (list) {
-          list.forEach((feature) => push(feature.properties.name, alert));
+          list.forEach((feature) => push(feature.properties.name, alert, true));
           continue;
         }
         if (isProvinceWide(place)) GD_WARNING_AREAS.forEach((feature) => push(feature.properties.name, alert));
@@ -559,9 +602,12 @@
       const special = props.adcode === '810000' || props.adcode === '820000';
       const areaKey = countyMode && !special ? props.name : props.short;
       const cityLabel = countyMode && !special ? String(props.city || '').replace(/市$/, '') : props.short;
-      const rows = (byName.get(areaKey) || []).slice().sort((a, b) => b.levelRank - a.levelRank);
+      const rows = (byName.get(areaKey) || []).slice().sort((a, b) => (b.levelRank - a.levelRank) || (Number(Boolean(a.derivedArea)) - Number(Boolean(b.derivedArea))));
+      // 颜色按最高等级走；只有"最高等级本身就来自市级推算"时才降级为浅色虚线
       const top = rows[0];
+      const derivedOnly = Boolean(top && top.derivedArea);
       const color = top ? LEVEL_COLORS[top.levelKey] : null;
+      const fill = color ? (derivedOnly ? hexAlpha(color, 0.42) : color) : null;
       const selected = state.city === cityLabel || state.city === props.short;
       const point = special ? pointMap.get(props.short) : null;
       const shenzhen = countyMode && String(props.city || '') === '深圳市';
@@ -584,9 +630,10 @@
         itemStyle: special
           ? { areaColor: countyMode ? '#9b9b9b' : '#edf5f8', borderColor: selected ? '#14303f' : countyMode ? '#2f2f2f' : '#b9cfdb', borderWidth: selected ? 2 : 0.5 }
           : {
-            areaColor: color || blankFill,
-            borderColor: selected ? '#14303f' : countyMode ? '#2f2f2f' : color ? 'rgba(255,255,255,.82)' : '#b9cfdb',
-            borderWidth: selected ? 2 : countyMode ? 0.5 : color ? 1 : 0.7,
+            areaColor: fill || blankFill,
+            borderColor: selected ? '#14303f' : derivedOnly && color ? hexAlpha(color, 0.9) : countyMode ? '#2f2f2f' : color ? 'rgba(255,255,255,.82)' : '#b9cfdb',
+            borderWidth: selected ? 2 : derivedOnly ? 1.2 : countyMode ? 0.5 : color ? 1 : 0.7,
+            borderType: derivedOnly ? 'dashed' : 'solid',
           },
         label: {
           show: showLabel,
@@ -600,7 +647,7 @@
         },
         // 悬停态显式指定：否则 ECharts 会用主题默认的金色底和暗红地名
         emphasis: {
-          itemStyle: { areaColor: color || blankFill, borderColor: '#14303f', borderWidth: 1.5 },
+          itemStyle: { areaColor: fill || blankFill, borderColor: '#14303f', borderWidth: 1.5, borderType: derivedOnly ? 'dashed' : 'solid' },
           label: showLabel
             ? {
               show: true,
@@ -1168,7 +1215,7 @@
     $('#warningClassicCount').textContent = `${rows.length} 条`;
     $('#warningClassicUpdated').textContent = snap.updatedAt ? `更新 ${fmtDateTime(snap.updatedAt)}` : '连接中…';
     const unavailable = (snap.hkmo?.regions || []).filter((region) => region.error).map((region) => `${region.name}信号暂不可用`);
-    $('#warningClassicSource').textContent = `${[snap.source, snap.snapshotNote, snap.gdFireNote, snap.zhuhaiNote, ...unavailable].filter(Boolean).join(' / ')} · 按城市最高等级着色 · 港澳信号不计入统计${snap.hkmo && snap.hkmo.mock ? ' · 港澳为模拟数据' : ''}`;
+    $('#warningClassicSource').textContent = `${[snap.source, snap.snapshotNote, snap.gdFireNote, snap.zhuhaiNote, ...unavailable].filter(Boolean).join(' / ')} · 按区县最高等级着色${countyMode ? ' · 虚线圈＝按市级信号推算' : ''} · 港澳信号不计入统计${snap.hkmo && snap.hkmo.mock ? ' · 港澳为模拟数据' : ''}`;
     const refresh = $('#warningClassicRefresh');
     refresh.disabled = Boolean(snap.loading);
     refresh.textContent = snap.loading ? '刷新中…' : '刷新';
