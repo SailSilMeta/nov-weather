@@ -25,6 +25,24 @@ async function fetchCity(code) {
   }
 }
 
+// 省台信号（全类型）：只用于"省台下架联动"，不进预警列表
+function signalOf(row, cityName) {
+  if (!row || typeof row !== 'object') return null;
+  const title = String(row.yjtitle || '').trim();
+  if (!title) return null;
+  const id = String(row.indentifier || row.identifier || '').trim();
+  const district = String(row.SUBAREANAME || '').trim();
+  return {
+    id: id ? `gd-${id}` : '',
+    city: cityName,
+    district,
+    adcode: String(row.areacode || '').trim(),
+    level: String(row.yjseverity_cnname || '').trim(),
+    title,
+    publishdate: String(row.publishdate || '').trim(),
+  };
+}
+
 function normalize(row, cityName) {
   if (!row || typeof row !== 'object') return null;
   const title = String(row.yjtitle || '').trim();
@@ -52,6 +70,7 @@ function normalize(row, cityName) {
 
 async function fetchGdFire() {
   const alerts = [];
+  const signals = [];
   let cursor = 0;
   let ok = 0;
   async function worker() {
@@ -63,6 +82,8 @@ async function fetchGdFire() {
         for (const row of rows) {
           const item = normalize(row, cityName);
           if (item) alerts.push(item);
+          const signal = signalOf(row, cityName);
+          if (signal && signal.district) signals.push(signal);
         }
       } catch (e) {
         /* A failed city leaves the other cities usable. */
@@ -77,6 +98,13 @@ async function fetchGdFire() {
     if (!prev || String(item.publishdate) > String(prev.publishdate)) unique.set(item.id, item);
   }
   const list = [...unique.values()].sort((a, b) => String(b.publishdate).localeCompare(String(a.publishdate)));
+  const signalMap = new Map();
+  for (const item of signals) {
+    const key = `${item.city}|${item.district}|${item.title}`;
+    const prev = signalMap.get(key);
+    if (!prev || item.publishdate > prev.publishdate) signalMap.set(key, item);
+  }
+  const signalList = [...signalMap.values()].sort((a, b) => String(b.publishdate).localeCompare(String(a.publishdate)));
   return {
     source: SOURCE,
     fetchedAt: new Date().toISOString(),
@@ -85,6 +113,7 @@ async function fetchGdFire() {
     partial: ok < CITIES.length,
     count: list.length,
     alerts: list,
+    signals: signalList,
   };
 }
 
