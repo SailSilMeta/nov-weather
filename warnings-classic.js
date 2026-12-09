@@ -8,6 +8,8 @@
   const LEVEL_COLORS = { white: '#e6f0f5', blue: '#3b82f6', yellow: '#eab308', orange: '#f97316', red: '#dc2626' };
   const LEVEL_NAMES = { white: '白色', blue: 'Ⅳ级', yellow: 'Ⅲ级', orange: 'Ⅱ级', red: 'Ⅰ级' };
   const LEVEL_TITLES = { white: '白色', blue: '蓝色', yellow: '黄色', orange: '橙色', red: '红色' };
+  // 省台信号给的是中文等级名（红色/橙色/…），转成站内 levelKey
+  const SIGNAL_LEVEL_BY_CN = { 白色: 'white', 蓝色: 'blue', 黄色: 'yellow', 橙色: 'orange', 红色: 'red' };
   const state = { open: false, province: '广东省', type: 'all', level: 'all', time: 'all', city: 'all', page: 0 };
   const warningUtils = (window.WarningPage && window.WarningPage.utils) || {
     listPageSize: () => 10,
@@ -465,6 +467,60 @@
     return chart;
   }
 
+  // 着色口径：只按广东省气象台（gd121）"预警信号实时分布图"，国家台列表仅作参考、不参与涂色。
+  // 省台是按区县 areacode 发布的，天然是区县粒度，不会出现"市级发布把整市涂满"的偏差。
+  function gdSignalRows(map) {
+    const snap = warningState();
+    const index = snap.gdSignalIndex;
+    const signals = Array.isArray(snap.gdSignals) ? snap.gdSignals : [];
+    if (!signals.length || !index || !index.ready) return null;
+    const constants = (window.WarningPage && window.WarningPage.constants) || {};
+    const levels = constants.LEVELS || {};
+    const types = constants.TYPES || [];
+    const hours = { '1h': 1, '6h': 6, '24h': 24, '72h': 72 }[state.time];
+    const cutoff = hours ? Date.now() - hours * 3600e3 : 0;
+    const countyByName = new Map(GD_WARNING_AREAS.map((feature) => [feature.properties.name, feature]));
+    const typeOf = (title) => {
+      const hit = types.find((def) => (def.aliases || []).some((alias) => title.includes(alias)));
+      return hit ? { typeKey: hit.key, typeName: hit.name } : { typeKey: 'other', typeName: '其他' };
+    };
+    const byName = new Map();
+    const paint = (feature, row) => {
+      const name = feature.properties.name;
+      const list = byName.get(name) || [];
+      list.push(row);
+      byName.set(name, list);
+      // 香洲区涵盖万山群岛的合成要素：省台落香洲区时一并着色
+      GD_WARNING_AREAS.filter((item) => item.properties.parentCounty === name).forEach((item) => {
+        const children = byName.get(item.properties.name) || [];
+        children.push(row);
+        byName.set(item.properties.name, children);
+      });
+    };
+    for (const signal of signals) {
+      const title = String(signal.title || '');
+      const { typeKey, typeName } = typeOf(title);
+      if (state.type !== 'all' && typeKey !== state.type) continue;
+      const levelKey = SIGNAL_LEVEL_BY_CN[String(signal.level || '').trim()] || 'yellow';
+      if (state.level !== 'all' && levelKey !== state.level) continue;
+      const ts = Date.parse(String(signal.publishdate || '').trim().replace(/-/g, '/')) || 0;
+      if (cutoff && ts && ts < cutoff) continue;
+      const code = String(signal.adcode || '').trim();
+      const feature = COUNTY_BY_ADCODE.get(code) || countyByName.get(String(signal.district || '').trim());
+      if (!feature) continue;
+      paint(feature, {
+        levelKey,
+        levelLabel: (levels[levelKey] && levels[levelKey].label) || String(signal.level || ''),
+        levelRank: (levels[levelKey] && levels[levelKey].rank) || 0,
+        typeKey,
+        typeName,
+        place: String(signal.district || feature.properties.name),
+        ts,
+      });
+    }
+    return byName;
+  }
+
   function mapRowsByArea(alerts, map) {
     const byName = new Map();
     const countyMode = Boolean(map.info && String(map.info.adcode) === '440000' && GD_COUNTIES.length);
@@ -566,7 +622,11 @@
     const mobile = opts.mobile == null ? window.innerWidth <= 860 : opts.mobile;
     const target = opts.el || $('#warningClassicMap');
     const base = baseAlerts(alerts);
-    const { byName, countyMode } = mapRowsByArea(base, map);
+    const countyMode = Boolean(map.info && String(map.info.adcode) === '440000' && GD_COUNTIES.length);
+    // 广东全省图：省台信号可用时完全以省台分布图为准；省台不可用（抓取失败/不完整）才退回国家台列表的着色
+    const signalRows = countyMode ? gdSignalRows(map) : null;
+    const { byName } = signalRows ? { byName: signalRows } : mapRowsByArea(base, map);
+    const colorFromGd = Boolean(signalRows);
     const showAllLabels = Boolean(provinceInfo());
     const anyLevel = [...byName.values()].some((rows) => rows.length);
     const points = hkmoMapPoints(mobile).map((point) => ({ ...point, hkmo: true }));
@@ -615,6 +675,7 @@
         signalName: point ? point.signalName : '',
         level: top ? top.levelKey : '',
         levelName: top ? top.levelLabel : '',
+        origin: colorFromGd ? 'gd' : 'alert',
         itemStyle: special
           ? { areaColor: countyMode ? '#9b9b9b' : '#edf5f8', borderColor: selected ? '#14303f' : countyMode ? '#2f2f2f' : '#b9cfdb', borderWidth: selected ? 2 : 0.5 }
           : {
@@ -727,7 +788,7 @@
           if (item.special) {
             return `<b>${esc(item.name)}</b><br>${item.value ? `${item.value} 条信号${item.signalName ? ` · 最高 ${esc(item.signalName)}` : ''}` : '暂无生效信号'}`;
           }
-          return `<b>${esc(item.name)}</b><br>${item.value} 条预警${item.value ? ` · 最高 ${esc(item.levelName)}预警` : ' · 暂无生效预警'}`;
+          return `<b>${esc(item.name)}</b><br>${item.value} 条${item.origin === 'gd' ? '省台信号' : '预警'}${item.value ? ` · 最高 ${esc(item.levelName)}预警` : ' · 暂无生效预警'}`;
         },
       },
       series,
