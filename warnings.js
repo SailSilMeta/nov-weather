@@ -18,7 +18,7 @@
     { key: 'rain', name: '暴雨', aliases: ['暴雨'], tone: '#2f6fa8', icon: 'rain', scene: 'rain' },
     { key: 'cold', name: '寒潮 / 寒冷', aliases: ['寒潮', '寒冷'], tone: '#5a86a8', icon: 'cold', scene: 'cold' },
     { key: 'wind', name: '大风 / 雷雨大风', aliases: ['海上雷雨大风', '雷雨大风', '海上大风', '大风'], tone: '#5f8b9e', icon: 'wind', scene: 'wind' },
-    { key: 'monsoon', name: '强季风（珠海）', aliases: ['强季风'], tone: '#5f8b9e', icon: 'wind', scene: 'wind' },
+    { key: 'monsoon', name: '强季风', aliases: ['强季风'], tone: '#5f8b9e', icon: 'wind', scene: 'wind' },
     { key: 'heat', name: '高温', aliases: ['高温'], tone: '#c56a23', icon: 'heat', scene: 'heat' },
     { key: 'drought', name: '干旱', aliases: ['干旱'], tone: '#a67b3b', icon: 'drought', scene: 'drought' },
     { key: 'fire', name: '森林火险', aliases: ['森林草原火险', '森林火险', '草原火险', '火险'], tone: '#b5472b', icon: 'fire', scene: 'fire' },
