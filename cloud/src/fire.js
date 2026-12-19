@@ -1,6 +1,9 @@
 const SOURCE = '广东省气象局';
 const BASE = 'https://wxc.gd121.cn/gdecloud/servlet/servletcityweatherall4';
+// 省台"预警信号实时分布图"的真正数据源：与 gd121 首页地图同源（含镇街级明细）
+const MAP_SIGNAL_URL = 'https://www.gd121.cn/api/yj.json';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36';
+const CITY_BY_CODE = new Map();
 const CITIES = [
   [440100, '广州市'], [440200, '韶关市'], [440300, '深圳市'], [440400, '珠海市'], [440500, '汕头市'],
   [440600, '佛山市'], [440700, '江门市'], [440800, '湛江市'], [440900, '茂名市'], [441200, '肇庆市'],
@@ -23,6 +26,63 @@ async function fetchCity(code) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchMapSignals() {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const res = await fetch(MAP_SIGNAL_URL, {
+      signal: ctrl.signal,
+      headers: { 'User-Agent': UA, Referer: 'https://www.gd121.cn/index.shtml', Accept: 'application/json' },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    return Array.isArray(json.DATA) ? json.DATA : [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 地图接口按镇街（9 位码）重复下发同一信号：统一收敛到 6 位区县码（中山/东莞等直筒子市即市码）
+function signalsFromMapRows(rows) {
+  CITIES.forEach(([code, name]) => CITY_BY_CODE.set(String(code), name));
+  const nameByCode = new Map();
+  for (const row of rows) {
+    const code = String((row && row.AREACODE) || '').trim();
+    if (/^44\d{4}$/.test(code) && row.SUBAREANAME) nameByCode.set(code, String(row.SUBAREANAME).trim());
+  }
+  const map = new Map();
+  for (const row of rows) {
+    if (!row || String(row.SEVERITY) === '6') continue;
+    const title = String(row.TITLE || '').trim();
+    if (!title) continue;
+    const severity = String(row.SEVERITY_CNNAME || '').trim();
+    const publishdate = String(row.PUBLISHDATE || '').trim();
+    const id = String(row.INDENTIFIER || '').trim();
+    for (const raw of String(row.AREACODE || '').split(',')) {
+      const trimmed = raw.trim();
+      const code = trimmed.slice(0, 6);
+      if (!/^44\d{4}$/.test(code) || code === '440000') continue;
+      const city = CITY_BY_CODE.get(code) || CITY_BY_CODE.get(`${code.slice(0, 4)}00`) || '';
+      const district = trimmed.length === 6
+        ? (String(row.SUBAREANAME || '').trim() || nameByCode.get(code) || city)
+        : (nameByCode.get(code) || city);
+      const item = {
+        id: id ? `gd-${id}` : '',
+        city,
+        district,
+        adcode: code,
+        level: severity,
+        title,
+        publishdate,
+      };
+      const key = `${code}|${title}`;
+      const prev = map.get(key);
+      if (!prev || publishdate > prev.publishdate) map.set(key, item);
+    }
+  }
+  return [...map.values()];
 }
 
 // 省台信号（全类型）：只用于"省台下架联动"，不进预警列表
@@ -73,6 +133,7 @@ async function fetchGdFire() {
   const signals = [];
   let cursor = 0;
   let ok = 0;
+  const mapTask = fetchMapSignals().then(signalsFromMapRows).catch(() => null);
   async function worker() {
     while (cursor < CITIES.length) {
       const [code, cityName] = CITIES[cursor++];
@@ -104,13 +165,17 @@ async function fetchGdFire() {
     const prev = signalMap.get(key);
     if (!prev || item.publishdate > prev.publishdate) signalMap.set(key, item);
   }
-  const signalList = [...signalMap.values()].sort((a, b) => String(b.publishdate).localeCompare(String(a.publishdate)));
+  const mapSignals = await mapTask;
+  const useMap = Boolean(mapSignals && mapSignals.length);
+  const signalList = (useMap ? mapSignals : [...signalMap.values()])
+    .sort((a, b) => String(b.publishdate).localeCompare(String(a.publishdate)));
   return {
     source: SOURCE,
     fetchedAt: new Date().toISOString(),
     citiesOk: ok,
     citiesTotal: CITIES.length,
-    partial: ok < CITIES.length,
+    partial: useMap ? false : ok < CITIES.length,
+    signalSource: useMap ? 'map' : 'city',
     count: list.length,
     alerts: list,
     signals: signalList,
