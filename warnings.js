@@ -798,7 +798,7 @@
   const HKMO_API = qxApi('/api/warning-hkmo');
   const HKMO_MOCK = new URLSearchParams(location.search).get('hkmoMock') === '1';
   const HK_WARNING_URL = 'https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=warnsum&lang=sc';
-  const MO_WARNING_URL = 'https://www.smg.gov.mo/smg/zawarning/index.php';
+  const MO_WARNING_URL = 'https://www.dsmg.gov.mo/zh-hant/zawarning';
   const ZH_WARNING_URL = 'https://weather.zhuhai.gov.cn/met';
   const HKMO_REGIONS = [
     { key: 'hk', name: '香港', source: '香港天文台', url: 'https://www.hko.gov.hk/sc/wxinfo/dailywx/wxwarntoday.htm' },
@@ -873,11 +873,15 @@
     const section = [...doc.querySelectorAll('.container__section')]
       .find((node) => /澳[门門]/.test(node.querySelector('.section__title')?.textContent || ''));
     if (!section) throw new Error('Macau warning section');
-    const empty = section.querySelector('.contentList__item.-no-detail');
-    const rows = [...section.querySelectorAll('.contentList__item[data-type]')];
+    const all = [...section.querySelectorAll('.contentList__item')];
+    const rows = all.filter((node) => !/(^|\s)-no-detail(\s|$)/.test(node.className || ''));
+    const empty = all.find((node) => /(^|\s)-no-detail(\s|$)/.test(node.className || ''));
     if (!rows.length && (!empty || !/現時沒有預警|现时没有预警|現時並無警告/.test(empty.textContent))) throw new Error('Macau warning payload');
     const items = rows.map((node) => {
-      const name = simplifiedSignal(node.textContent || node.getAttribute('data-description'));
+      const text = node.querySelector('span')?.textContent
+        || node.getAttribute('data-description')
+        || node.querySelector('img')?.getAttribute('alt') || '';
+      const name = simplifiedSignal(text);
       if (!name) throw new Error('Macau warning name');
       const ts = parseTime(node.getAttribute('data-issuedat'));
       const src = node.querySelector('img')?.getAttribute('src');
@@ -891,10 +895,25 @@
     return { ...HKMO_REGIONS[1], updatedAt: updated ? updated[0] : '', items };
   }
 
+  async function fetchMoWarnings() {
+    // 新版 dsmg 页面不返回 CORS 允许头，浏览器直连会被拦截，优先走自家 /api/warning-hkmo 代理
+    try {
+      const res = await fetch(HKMO_API, { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        const mo = Array.isArray(data?.regions) ? data.regions.find((r) => r && r.key === 'mo' && !r.error) : null;
+        if (mo) return { ...HKMO_REGIONS[1], updatedAt: mo.updatedAt || '', items: Array.isArray(mo.items) ? mo.items : [] };
+      }
+    } catch (e) {
+      /* 回落直连官方页面 */
+    }
+    return fetchOfficial(MO_WARNING_URL, 'text').then(parseMoWarnings);
+  }
+
   async function loadOfficialHkMo() {
     const results = await Promise.allSettled([
       fetchOfficial(HK_WARNING_URL).then(parseHkWarnings),
-      fetchOfficial(MO_WARNING_URL, 'text').then(parseMoWarnings),
+      fetchMoWarnings(),
     ]);
     return {
       fetchedAt: new Date().toISOString(),
