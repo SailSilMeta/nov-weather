@@ -506,16 +506,23 @@
       const ts = Date.parse(String(signal.publishdate || '').trim().replace(/-/g, '/')) || 0;
       if (cutoff && ts && ts < cutoff) continue;
       const code = String(signal.adcode || '').trim();
-      const feature = COUNTY_BY_ADCODE.get(code) || countyByName.get(String(signal.district || '').trim());
-      if (!feature) continue;
-      paint(feature, {
-        levelKey,
-        levelLabel: (levels[levelKey] && levels[levelKey].label) || String(signal.level || ''),
-        levelRank: (levels[levelKey] && levels[levelKey].rank) || 0,
-        typeKey,
-        typeName,
-        place: String(signal.district || feature.properties.name),
-        ts,
+      const district = String(signal.district || '').trim();
+      const own = COUNTY_BY_ADCODE.get(code) || countyByName.get(district);
+      // 深圳等"市级发布"的信号（440300）不在区县底图里：按 cityAdcode 落到全市各区
+      const targets = own
+        ? [own]
+        : (/^\d{6}$/.test(code) ? GD_WARNING_AREAS.filter((item) => String(item.properties.cityAdcode) === code) : []);
+      if (!targets.length) continue;
+      targets.forEach((feature) => {
+        paint(feature, {
+          levelKey,
+          levelLabel: (levels[levelKey] && levels[levelKey].label) || String(signal.level || ''),
+          levelRank: (levels[levelKey] && levels[levelKey].rank) || 0,
+          typeKey,
+          typeName,
+          place: targets.length > 1 ? feature.properties.name : (district || feature.properties.name),
+          ts,
+        });
       });
     }
     return byName;

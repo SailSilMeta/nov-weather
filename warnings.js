@@ -240,8 +240,12 @@
     return idx;
   }
   function gdHasSignal(idx, alert) {
-    const set = idx.byAdcode.get(gdCountyCode(alert));
-    return Boolean(set && set.has(alert.typeKey));
+    const code = gdCountyCode(alert);
+    const set = idx.byAdcode.get(code);
+    if (set && set.has(alert.typeKey)) return true;
+    // 深圳等市级信号（如 440300）覆盖全市各区，区县预警不能因查不到区级码被误撤
+    const citySet = code && idx.byAdcode.get(`${code.slice(0, 4)}00`);
+    return Boolean(citySet && citySet.has(alert.typeKey));
   }
 
   function gdCull(list, idx) {
